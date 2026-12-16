@@ -8,7 +8,7 @@ Nexus Cite is a production-grade, retrieval-augmented research assistant designe
 
 The TanStack Start server owns authentication, files, conversation history and
 citation references. The FastAPI service owns document indexing, retrieval and
-generation. See the [architecture audit](BROOKS-REPORT.md) for the dependency
+generation. See the [architecture audit](docs/BROOKS-REPORT.md) for the dependency
 graph and failure cases.
 
 - `frontend/src/integrations/auth/` handles browser sessions, credentials and middleware.
