@@ -1,18 +1,35 @@
+import { readChatStream } from "@/lib/chat-stream";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { supabase } from "@/integrations/supabase/client";
+import { getSession } from "@/integrations/auth/client";
 import { getSessionMessages } from "@/lib/chat.functions";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { ArrowUp, Loader2, Quote, Square, Sparkles, Trash2, Pencil, Check, X, PanelLeft, PanelLeftClose } from "lucide-react";
+import {
+  ArrowUp,
+  Loader2,
+  Quote,
+  Square,
+  Sparkles,
+  Trash2,
+  Pencil,
+  Check,
+  X,
+  PanelLeft,
+  PanelLeftClose,
+} from "lucide-react";
 import { MessageBody } from "./MessageBody";
+import { IconSwap, Intro } from "./Motion";
 import type { ChatMessage, CitationMeta } from "@/lib/atlas-types";
 
+const searchStatus = "Searching your documents…";
+
 type Props = {
+  drafts: React.RefObject<Map<string, string>>;
   sessionId: string | null;
   sessionTitle?: string | null;
   documentIds: string[];
@@ -25,6 +42,7 @@ type Props = {
 };
 
 export function ChatPanel({
+  drafts,
   sessionId,
   sessionTitle,
   documentIds,
@@ -36,7 +54,7 @@ export function ChatPanel({
   onRenameSession,
 }: Props) {
   const queryClient = useQueryClient();
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(() => (sessionId && drafts.current.get(sessionId)) || "");
   const [pending, setPending] = useState<ChatMessage | null>(null);
   const [userEcho, setUserEcho] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
@@ -77,17 +95,24 @@ export function ChatPanel({
   });
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    bottomRef.current?.scrollIntoView({
+      behavior: reduced ? "instant" : "smooth",
+      block: "nearest",
+    });
   }, [messages, pending, userEcho]);
 
   useEffect(() => {
     textareaRef.current?.focus();
   }, [sessionId, streaming]);
 
+  useEffect(() => () => abortRef.current?.abort(), []);
+
   const send = async () => {
     const question = input.trim();
     if (!question || !sessionId || streaming) return;
 
+    drafts.current.delete(sessionId);
     setInput("");
     setUserEcho(question);
     setStreaming(true);
@@ -104,8 +129,7 @@ export function ChatPanel({
     abortRef.current = controller;
 
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const token = sessionData.session?.access_token;
+      const token = getSession()?.access_token;
       if (!token) throw new Error("Your session expired — sign in again");
 
       const response = await fetch("/api/chat", {
@@ -120,36 +144,13 @@ export function ChatPanel({
         throw new Error(detail?.error ?? "The assistant could not respond");
       }
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let citations: CitationMeta[] = [];
-      let answer = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const frames = buffer.split("\n\n");
-        buffer = frames.pop() ?? "";
-
-        for (const frame of frames) {
-          const eventLine = frame.split("\n").find((l) => l.startsWith("event:"));
-          const dataLine = frame.split("\n").find((l) => l.startsWith("data:"));
-          if (!eventLine || !dataLine) continue;
-          const event = eventLine.slice(6).trim();
-          const payload = JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
-
-          if (event === "sources") {
-            citations = payload["citations"] as CitationMeta[];
-            setPending((prev) => (prev ? { ...prev, citations } : prev));
-          } else if (event === "token") {
-            answer += payload["text"] as string;
-            setPending((prev) => (prev ? { ...prev, content: answer, citations } : prev));
-          } else if (event === "error") {
-            throw new Error((payload["message"] as string) ?? "Generation failed");
-          }
-        }
+      for await (const event of readChatStream(response.body)) {
+        setPending((prev) => {
+          if (!prev) return prev;
+          return event.type === "sources"
+            ? { ...prev, citations: event.citations }
+            : { ...prev, content: prev.content + event.text };
+        });
       }
 
       await queryClient.invalidateQueries({ queryKey: ["messages", sessionId] });
@@ -195,8 +196,10 @@ export function ChatPanel({
                 onClick={onToggleSidebar}
                 className="size-8 text-muted-foreground hover:text-foreground shrink-0"
                 title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+                aria-expanded={sidebarOpen}
+                aria-controls="workspace-sidebar"
               >
-                {sidebarOpen ? <PanelLeftClose className="size-4" /> : <PanelLeft className="size-4" />}
+                <IconSwap active={!!sidebarOpen} idle={PanelLeft} alternate={PanelLeftClose} />
               </Button>
             )}
 
@@ -309,15 +312,14 @@ export function ChatPanel({
           )}
 
           {!isLoading && rendered.length === 0 && (
-            <div className="pt-12 sm:pt-16 text-center px-4">
-              <div className="mx-auto flex size-12 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/25">
+            <div className="mx-auto max-w-md px-4 pt-12 text-center sm:pt-24">
+              <div className="mx-auto mb-5 flex size-12 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/25">
                 <Quote className="size-5" />
               </div>
-              <h2 className="mt-4 font-display text-base sm:text-lg font-semibold">Ask your corpus</h2>
-              <p className="mx-auto mt-2 max-w-md text-xs sm:text-sm text-muted-foreground leading-relaxed">
-                Every answer is drawn strictly from your indexed documents, with a numbered citation for
-                each claim. Hybrid dense + lexical search, fused with RRF, then reranked with BGE.
-              </p>
+              <Intro
+                title="Ask your documents"
+                description="Ask a question or compare findings across papers. Select a numbered citation to read the original passage."
+              />
             </div>
           )}
 
@@ -329,11 +331,17 @@ export function ChatPanel({
                 </div>
               </div>
             ) : (
-              <div key={message.id} className="space-y-2.5 sm:space-y-3 min-w-0 max-w-full overflow-hidden">
+              <div
+                key={message.id}
+                className="space-y-2.5 sm:space-y-3 min-w-0 max-w-full overflow-hidden"
+              >
                 {message.streaming && !message.content ? (
-                  <div className="flex items-center gap-2 text-xs sm:text-sm text-muted-foreground">
-                    <Loader2 className="size-4 animate-spin text-primary" />
-                    Retrieving, reranking and grounding…
+                  <div role="status" className="flex items-center gap-2 text-sm">
+                    <Sparkles aria-hidden="true" className="size-4 text-primary" />
+                    <span className="sr-only">{searchStatus}</span>
+                    <span aria-hidden="true" className="t-shimmer" data-text={searchStatus}>
+                      {searchStatus}
+                    </span>
                   </div>
                 ) : (
                   <MessageBody
@@ -374,9 +382,12 @@ export function ChatPanel({
             ref={textareaRef}
             value={input}
             disabled={!sessionId}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              if (sessionId) drafts.current.set(sessionId, e.target.value);
+              setInput(e.target.value);
+            }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void send();
               }
@@ -385,29 +396,18 @@ export function ChatPanel({
             placeholder="Ask a question grounded in your documents…"
             className="min-h-[2.75rem] sm:min-h-[3.5rem] resize-none bg-background text-xs sm:text-sm px-2.5 sm:px-3 py-1.5 sm:py-2"
           />
-          {streaming ? (
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() => abortRef.current?.abort()}
-              aria-label="Stop"
-              className="size-9 sm:size-10 shrink-0"
-            >
-              <Square className="size-4" />
-            </Button>
-          ) : (
-            <Button
-              size="icon"
-              onClick={() => void send()}
-              disabled={!input.trim() || !sessionId}
-              className="size-9 sm:size-10 shrink-0"
-            >
-              <ArrowUp className="size-4" />
-            </Button>
-          )}
+          <Button
+            variant={streaming ? "outline" : "default"}
+            size="icon"
+            onClick={() => (streaming ? abortRef.current?.abort() : void send())}
+            aria-label={streaming ? "Stop" : "Send question"}
+            disabled={!streaming && (!input.trim() || !sessionId)}
+            className="size-9 shrink-0 rounded-full sm:size-10"
+          >
+            <IconSwap active={streaming} idle={ArrowUp} alternate={Square} />
+          </Button>
         </div>
       </div>
     </div>
   );
-
 }

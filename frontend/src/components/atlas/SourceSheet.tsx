@@ -16,7 +16,7 @@ export function SourceSheet({
 }) {
   return (
     <Sheet open={!!citation} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full border-border bg-surface p-0 sm:max-w-md">
+      <SheetContent className="flex w-full flex-col gap-0 border-border bg-surface p-0 sm:max-w-md">
         {citation && (
           <>
             <SheetHeader className="border-b border-border p-5">
@@ -29,7 +29,9 @@ export function SourceSheet({
                   <FileText className="size-3.5" />
                   {citation.document_title}
                 </span>
-                {citation.page_number ? <Badge variant="secondary">page {citation.page_number}</Badge> : null}
+                {citation.page_number ? (
+                  <Badge variant="secondary">page {citation.page_number}</Badge>
+                ) : null}
                 {citation.relevance_score !== null ? (
                   <Badge variant="outline" className="font-mono">
                     rerank {citation.relevance_score.toFixed(3)}
@@ -43,7 +45,7 @@ export function SourceSheet({
               ) : null}
             </SheetHeader>
 
-            <ScrollArea className="h-[calc(100vh-13rem)]">
+            <ScrollArea className="min-h-0 flex-1">
               <div className="p-5">
                 <p className="rounded-md border border-primary/25 bg-primary/5 p-4 text-sm leading-relaxed whitespace-pre-wrap">
                   {citation.content}
@@ -51,7 +53,7 @@ export function SourceSheet({
               </div>
             </ScrollArea>
 
-            <div className="border-t border-border p-4">
+            <div className="shrink-0 border-t border-border p-4">
               <Button
                 variant="outline"
                 className="w-full"

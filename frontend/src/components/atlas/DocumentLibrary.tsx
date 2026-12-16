@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -48,15 +48,26 @@ export function DocumentLibrary({
   selectedIds,
   onToggleSelect,
   onClearSelection,
+  onRemoved,
   highlightedId,
 }: {
   selectedIds: string[];
   onToggleSelect: (id: string) => void;
   onClearSelection?: () => void;
+  onRemoved: (id: string) => void;
   highlightedId: string | null;
 }) {
   const queryClient = useQueryClient();
   const inputRef = useRef<HTMLInputElement>(null);
+  const highlightedRow = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!highlightedId) return;
+    const frame = requestAnimationFrame(() => {
+      highlightedRow.current?.focus({ preventScroll: true });
+      highlightedRow.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [highlightedId]);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{
     current: number;
@@ -81,10 +92,17 @@ export function DocumentLibrary({
       (query.state.data ?? []).some((d) => d.status === "processing") ? 3000 : false,
   });
 
+  const refreshAfterDelete = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["documents"] }),
+      queryClient.invalidateQueries({ queryKey: ["messages"] }),
+    ]);
+
   const deleteMutation = useMutation({
     mutationFn: async (id: string) => remove({ data: { documentId: id } }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["documents"] });
+    onSuccess: async (_, id) => {
+      onRemoved(id);
+      await refreshAfterDelete();
       toast.success("Document removed");
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : "Delete failed"),
@@ -92,15 +110,15 @@ export function DocumentLibrary({
 
   const deleteAllMutation = useMutation({
     mutationFn: async () => removeAll(),
-    onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ["documents"] });
+    onSuccess: async (res) => {
       onClearSelection?.();
+      await refreshAfterDelete();
       setIsDeleteDialogOpen(false);
       const count = res?.deletedCount ?? 0;
       toast.success(
         count > 0
           ? `Deleted all ${count} document${count > 1 ? "s" : ""}`
-          : "All documents removed"
+          : "All documents removed",
       );
     },
     onError: (error) => {
@@ -109,10 +127,9 @@ export function DocumentLibrary({
   });
 
   const handleUploadFiles = async (files: FileList | File[]) => {
+    if (uploading || deleteAllMutation.isPending) return;
     const MAX_BATCH_SIZE = 10;
-    let fileArray = Array.from(files).filter((f) =>
-      /\.(pdf|docx|md|markdown|txt)$/i.test(f.name)
-    );
+    let fileArray = Array.from(files).filter((f) => /\.(pdf|docx|md|markdown|txt)$/i.test(f.name));
 
     if (fileArray.length === 0) {
       toast.error("Please select valid documents (.pdf, .docx, .md, .txt)");
@@ -121,7 +138,7 @@ export function DocumentLibrary({
 
     if (fileArray.length > MAX_BATCH_SIZE) {
       toast.warning(
-        `Batch limit is ${MAX_BATCH_SIZE} files to avoid AI rate limits. Indexing first ${MAX_BATCH_SIZE} files (${fileArray.length - MAX_BATCH_SIZE} remaining).`
+        `Batch limit is ${MAX_BATCH_SIZE} files to avoid AI rate limits. Indexing first ${MAX_BATCH_SIZE} files (${fileArray.length - MAX_BATCH_SIZE} remaining).`,
       );
       fileArray = fileArray.slice(0, MAX_BATCH_SIZE);
     }
@@ -173,8 +190,10 @@ export function DocumentLibrary({
         }
       } catch (error) {
         failCount++;
-        console.error(`Failed to ingest ${file.name}:`, error);
-        toast.error(`Failed to ingest ${file.name}: ${error instanceof Error ? error.message : "Upload error"}`);
+        await queryClient.invalidateQueries({ queryKey: ["documents"] });
+        toast.error(
+          `Failed to ingest ${file.name}: ${error instanceof Error ? error.message : "Upload error"}`,
+        );
       }
     }
 
@@ -240,8 +259,11 @@ export function DocumentLibrary({
                       Delete all {documents.length} document{documents.length > 1 ? "s" : ""}?
                     </AlertDialogTitle>
                     <AlertDialogDescription className="text-sm">
-                      This will permanently remove all <strong>{documents.length}</strong> uploaded files from MongoDB GridFS, clear their extracted chunks, and wipe all vector embeddings from Qdrant.
-                      <br /><br />
+                      This will permanently remove all <strong>{documents.length}</strong> uploaded
+                      files from MongoDB GridFS, clear their extracted chunks, and wipe all vector
+                      embeddings from Qdrant.
+                      <br />
+                      <br />
                       This action cannot be undone.
                     </AlertDialogDescription>
                   </AlertDialogHeader>
@@ -287,7 +309,7 @@ export function DocumentLibrary({
 
         <Button
           className="w-full relative"
-          disabled={uploading}
+          disabled={uploading || deleteAllMutation.isPending}
           onClick={() => inputRef.current?.click()}
         >
           {uploading ? (
@@ -352,7 +374,9 @@ export function DocumentLibrary({
 
           {documents?.map((doc) => {
             const selected = selectedIds.includes(doc.id);
-            const isMd = doc.title.toLowerCase().endsWith(".md") || doc.title.toLowerCase().endsWith(".markdown");
+            const isMd =
+              doc.title.toLowerCase().endsWith(".md") ||
+              doc.title.toLowerCase().endsWith(".markdown");
 
             return (
               <div
@@ -365,6 +389,9 @@ export function DocumentLibrary({
                   <button
                     type="button"
                     className="min-w-0 flex-1 text-left"
+                    ref={highlightedId === doc.id ? highlightedRow : undefined}
+                    aria-pressed={selected}
+                    disabled={doc.status !== "ready"}
                     onClick={() => onToggleSelect(doc.id)}
                   >
                     <div className="flex items-center gap-1.5">
@@ -397,7 +424,7 @@ export function DocumentLibrary({
                       )}
                       {doc.status === "ready" && (
                         <span className="font-mono text-[10px] text-muted-foreground">
-                          {doc.chunk_count} chunks
+                          {doc.chunk_count} chunk{doc.chunk_count === 1 ? "" : "s"}
                           {doc.page_count ? ` · ${doc.page_count}p` : ""}
                         </span>
                       )}

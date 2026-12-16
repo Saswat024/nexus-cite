@@ -5,26 +5,31 @@ and lexical sparse vectors (BM25 term frequencies).
 
 from __future__ import annotations
 
-import os
 import math
 import re
 import ctypes
 import asyncio
-from typing import TypedDict
-import numpy as np
-from fastembed import TextEmbedding
+from threading import Lock
+from typing import TYPE_CHECKING, TypedDict
+
+if TYPE_CHECKING:
+    from fastembed import TextEmbedding
 
 HF_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DENSE_DIM = 384
 
 _model: TextEmbedding | None = None
+_model_lock = Lock()
 
 
 def _get_model() -> TextEmbedding:
     global _model
-    if _model is None:
-        _model = TextEmbedding(HF_MODEL)
-    return _model
+    with _model_lock:
+        if _model is None:
+            from fastembed import TextEmbedding
+
+            _model = TextEmbedding(HF_MODEL)
+        return _model
 
 
 STOPWORDS = set(

@@ -100,30 +100,23 @@ async def stream_groq_answer(
                 body = await res.aread()
                 raise RuntimeError(f"Groq failed ({res.status_code}): {body.decode('utf-8', errors='ignore')[:300]}")
 
-            buffer = ""
-            async for chunk in res.aiter_text():
-                buffer += chunk
-                lines = buffer.split("\n")
-                buffer = lines.pop() or ""
-
-                for line in lines:
-                    trimmed = line.strip()
-                    if not trimmed.startswith("data:"):
-                        continue
-                    data_str = trimmed[5:].strip()
-                    if not data_str:
-                        continue
-                    if data_str == "[DONE]":
-                        return
-                    try:
-                        parsed = json.loads(data_str)
-                        choices = parsed.get("choices", [])
-                        if choices:
-                            delta = choices[0].get("delta", {}).get("content")
-                            if delta:
-                                yield delta
-                    except json.JSONDecodeError:
-                        continue
+            async for line in res.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    return
+                if not data:
+                    continue
+                parsed = json.loads(data)
+                if parsed.get("error"):
+                    raise RuntimeError("Groq reported a generation error")
+                choices = parsed.get("choices", [])
+                if choices:
+                    delta = choices[0].get("delta", {}).get("content")
+                    if delta:
+                        yield delta
+            raise RuntimeError("Groq stream ended before completion")
 
 
 async def generate_title_async(query: str, context_snippet: Optional[str] = None) -> str:

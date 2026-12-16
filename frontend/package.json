@@ -9,6 +9,8 @@
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
     "lint": "eslint .",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
     "rag:server": "cd ../backend && python -m uvicorn server:app --port 8000 --reload"
   },

@@ -1,8 +1,8 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { supabase } from "@/integrations/supabase/client";
+import { clearSession } from "@/integrations/auth/client";
 import {
   getSessions,
   createSession as createSessionFn,
@@ -56,6 +56,7 @@ function Workspace() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const drafts = useRef(new Map<string, string>());
   const [selectedDocs, setSelectedDocs] = useState<string[]>([]);
   const [citation, setCitation] = useState<CitationMeta | null>(null);
   const [highlightedDoc, setHighlightedDoc] = useState<string | null>(null);
@@ -118,6 +119,7 @@ function Workspace() {
   const handleDeleteSession = async (idToDelete: string) => {
     try {
       await deleteSessionServer({ data: { sessionId: idToDelete } });
+      drafts.current.delete(idToDelete);
       toast.success("Conversation deleted");
 
       await queryClient.invalidateQueries({ queryKey: ["sessions"] });
@@ -169,7 +171,7 @@ function Workspace() {
   };
 
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading || !sessions) return;
     if (!sessionId) {
       if (sessions?.length && sessions[0]) setSessionId(sessions[0].id);
       else void createSession();
@@ -178,7 +180,7 @@ function Workspace() {
   }, [isLoading, sessions, sessionId]);
 
   const signOut = async () => {
-    await supabase.auth.signOut();
+    clearSession();
     queryClient.clear();
     navigate({ to: "/auth" });
   };
@@ -197,10 +199,12 @@ function Workspace() {
 
       {/* Responsive Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-72 sm:w-80 flex-col border-r border-border bg-sidebar transition-all duration-300 ease-in-out lg:static lg:z-auto ${
+        id="workspace-sidebar"
+        inert={!sidebarOpen}
+        className={`fixed inset-y-0 left-0 z-50 flex w-72 shrink-0 flex-col border-r border-border bg-sidebar motion-safe:transition-[translate,margin-left] motion-safe:ease-(--ease-smooth-out) sm:w-80 lg:static lg:z-auto lg:translate-x-0 ${
           sidebarOpen
-            ? "translate-x-0 lg:w-80 lg:shrink-0"
-            : "-translate-x-full lg:w-0 lg:overflow-hidden lg:border-r-0"
+            ? "translate-x-0 duration-(--duration-slow)"
+            : "-translate-x-full duration-(--duration-medium) lg:-ml-80"
         }`}
       >
         <div className="flex items-center gap-2.5 border-b border-border px-4 py-3.5">
@@ -243,6 +247,7 @@ function Workspace() {
               )
             }
             onClearSelection={() => setSelectedDocs([])}
+            onRemoved={(id) => setSelectedDocs((prev) => prev.filter((item) => item !== id))}
           />
         </div>
 
@@ -280,7 +285,10 @@ function Workspace() {
                   }`}
                 >
                   {editingSessionId === session.id ? (
-                    <div className="flex items-center gap-1 w-full" onClick={(e) => e.stopPropagation()}>
+                    <div
+                      className="flex items-center gap-1 w-full"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <input
                         type="text"
                         value={editingTitle}
@@ -363,6 +371,8 @@ function Workspace() {
 
       <main className="flex min-w-0 max-w-full w-full flex-1 flex-col overflow-hidden h-full min-h-0">
         <ChatPanel
+          key={sessionId}
+          drafts={drafts}
           sessionId={sessionId}
           sessionTitle={currentSession?.title ?? null}
           documentIds={selectedDocs}
@@ -384,6 +394,7 @@ function Workspace() {
         citation={citation}
         onOpenChange={(open) => !open && setCitation(null)}
         onJumpToDocument={(documentId) => {
+          setSidebarOpen(true);
           setHighlightedDoc(documentId);
           setCitation(null);
           setTimeout(() => setHighlightedDoc(null), 2500);
@@ -391,5 +402,4 @@ function Workspace() {
       />
     </div>
   );
-
 }

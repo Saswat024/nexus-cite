@@ -1,11 +1,12 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { authenticate, getSession } from "@/integrations/auth/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
-import { Loader2, Library } from "lucide-react";
+import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { IconSwap, Intro } from "@/components/atlas/Motion";
 
 export const Route = createFileRoute("/auth")({
   ssr: false,
@@ -33,13 +34,12 @@ function AuthPage() {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      if (data.session) navigate({ to: "/workspace" });
-    });
+    if (getSession()) navigate({ to: "/workspace" });
   }, [navigate]);
 
   const submit = async (event: React.FormEvent) => {
@@ -47,18 +47,10 @@ function AuthPage() {
     setBusy(true);
     setErrorMsg(null);
     try {
-      if (mode === "signup") {
-        const { error } = await supabase.auth.signUp({
-          email,
-          password,
-        });
-        if (error) throw error;
-        toast.success("Account created successfully!");
-      } else {
-        const { error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error) throw error;
-        toast.success("Signed in successfully!");
-      }
+      await authenticate(mode, { email, password });
+      toast.success(
+        mode === "signup" ? "Account created successfully!" : "Signed in successfully!",
+      );
       navigate({ to: "/workspace" });
     } catch (error) {
       const raw = error instanceof Error ? error.message : "Authentication failed";
@@ -68,7 +60,6 @@ function AuthPage() {
           ? "Please choose a password with at least 6 characters."
           : raw;
       setErrorMsg(msg);
-      toast.error(msg);
     } finally {
       setBusy(false);
     }
@@ -85,17 +76,20 @@ function AuthPage() {
           />
           <div>
             <h1 className="font-display text-lg font-semibold">Atlas</h1>
-            <p className="text-xs text-muted-foreground">Grounded research over your corpus</p>
+            <p className="text-xs text-muted-foreground">Research with cited answers</p>
           </div>
         </div>
 
         <div className="panel p-6">
-          <h2 className="text-base font-semibold">
-            {mode === "signin" ? "Sign in" : "Create your account"}
-          </h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Your documents and conversations stay private to your account.
-          </p>
+          <Intro
+            key={mode}
+            title={mode === "signin" ? "Sign in" : "Create your account"}
+            description={
+              mode === "signin"
+                ? "Return to your documents and conversations."
+                : "Use your email and a password with at least 6 characters."
+            }
+          />
 
           <form onSubmit={submit} className="mt-6 space-y-4">
             <div className="space-y-2">
@@ -112,16 +106,27 @@ function AuthPage() {
             </div>
             <div className="space-y-2">
               <Label htmlFor="password">Password</Label>
-              <Input
-                id="password"
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                autoComplete={mode === "signin" ? "current-password" : "new-password"}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-              />
+              <div className="relative">
+                <Input
+                  id="password"
+                  className="pr-11"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  minLength={6}
+                  value={password}
+                  autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute inset-y-0 right-0 grid w-10 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => setShowPassword((visible) => !visible)}
+                >
+                  <IconSwap active={showPassword} idle={Eye} alternate={EyeOff} />
+                </button>
+              </div>
             </div>
             {errorMsg && (
               <p role="alert" className="text-sm text-destructive">
@@ -129,7 +134,7 @@ function AuthPage() {
               </p>
             )}
             <Button type="submit" className="w-full" disabled={busy}>
-              {busy && <Loader2 className="size-4 animate-spin" />}
+              {busy && <Loader2 className="size-4 motion-safe:animate-spin" />}
               {mode === "signin" ? "Sign in" : "Create account"}
             </Button>
           </form>
@@ -137,7 +142,13 @@ function AuthPage() {
           <button
             type="button"
             className="mt-6 w-full text-center text-xs text-muted-foreground hover:text-foreground"
-            onClick={() => setMode(mode === "signin" ? "signup" : "signin")}
+            disabled={busy}
+            onClick={() => {
+              setErrorMsg(null);
+              setPassword("");
+              setShowPassword(false);
+              setMode(mode === "signin" ? "signup" : "signin");
+            }}
           >
             {mode === "signin" ? "No account yet? Create one" : "Already have an account? Sign in"}
           </button>

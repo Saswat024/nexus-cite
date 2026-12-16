@@ -7,8 +7,8 @@ High-performance Python microservice powering document ingestion, section-aware 
 ## Tech Stack & Architecture
 
 - **Framework**: FastAPI (Async, Uvicorn)
-- **Embeddings**: `Qwen/Qwen3-Embedding-8B` (4096 dimensions via Hugging Face Scaleway provider)
-- **Lexical Sparse Vector**: Exact BM25 token frequencies mapped into sparse vectors for Qdrant
+- **Embeddings**: `sentence-transformers/all-MiniLM-L6-v2` (384 dimensions via local FastEmbed)
+- **Lexical Sparse Vector**: BM25-style token frequencies mapped into sparse vectors for Qdrant
 - **Vector Database**: Qdrant Cloud (hybrid dense + sparse indices with Reciprocal Rank Fusion)
 - **Cross-Encoder Reranker**: BAAI BGE Reranker v2 M3
 - **LLM Generator**: Groq streaming API (`openai/gpt-oss-120b` or `qwen/qwen3.8-27b`)
@@ -76,7 +76,7 @@ This service is configured for direct deployment on **Render**:
 | `POST` | `/api/rag/ingest` | Parses, chunks, embeds, and indexes document files |
 | `POST` | `/api/rag/chunk` | Section-aware chunking and injection sanitization |
 | `POST` | `/api/rag/embed` | Generates dense and sparse vectors for text batches |
-| `POST` | `/api/rag/hybrid-search` | Executes Qdrant hybrid retrieval with RRF fusion |
+| `POST` | `/api/rag/search` | Executes Qdrant hybrid retrieval with RRF fusion |
 | `POST` | `/api/rag/rerank` | Reranks top candidates with BGE Reranker v2 M3 |
 | `POST` | `/api/rag/chat/stream` | Server-Sent Events (SSE) streaming answers with grounded citations |
 | `POST` | `/api/rag/generate-title` | Generates concise 3-5 word conversation title |

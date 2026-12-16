@@ -35,7 +35,7 @@ function NotFoundComponent() {
   );
 }
 
-function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
+function ErrorComponent({ error, reset }: { error: unknown; reset: () => void }) {
   console.error(error);
   const router = useRouter();
 
@@ -76,9 +76,15 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
       { title: "Atlas — Grounded Research Assistant" },
-      { name: "description", content: "Production-grade RAG assistant with hybrid retrieval and cited answers." },
+      {
+        name: "description",
+        content: "Production-grade RAG assistant with hybrid retrieval and cited answers.",
+      },
       { property: "og:title", content: "Atlas — Grounded Research Assistant" },
-      { property: "og:description", content: "Production-grade RAG assistant with hybrid retrieval and cited answers." },
+      {
+        property: "og:description",
+        content: "Production-grade RAG assistant with hybrid retrieval and cited answers.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -106,7 +112,7 @@ function RootShell({ children }: { children: ReactNode }) {
       </head>
       <body>
         {children}
-        <Analytics />
+        {import.meta.env.PROD && <Analytics />}
         <Scripts />
       </body>
     </html>

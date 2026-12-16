@@ -2,7 +2,8 @@
  * MongoDB database collections and repositories for Atlas Research Assistant.
  */
 
-import { getDb } from "./client";
+import type { Collection, Document, IndexDescription } from "mongodb";
+import { getDb } from "./client.ts";
 
 export type MongoDocument = {
   id: string; // UUID string for API compatibility
@@ -36,7 +37,15 @@ export type MongoSession = {
   created_at: Date;
 };
 
+export type CitationRef = {
+  chunk_id: string;
+  citation_index: number;
+  relevance_score: number | null;
+};
+
 export type MongoMessage = {
+  // Legacy answers keep references in the separate citations collection.
+  citations?: CitationRef[];
   id: string;
   session_id: string;
   role: "user" | "assistant";
@@ -53,48 +62,6 @@ export type MongoCitation = {
   created_at: Date;
 };
 
-// ---- Documents Repository ----
-
-export async function getDocumentsCollection() {
-  const db = await getDb();
-  const col = db.collection<MongoDocument>("documents");
-  await col.createIndex({ id: 1 }, { unique: true });
-  await col.createIndex({ uploaded_by: 1, created_at: -1 });
-  return col;
-}
-
-export async function getDocumentChunksCollection() {
-  const db = await getDb();
-  const col = db.collection<MongoChunk>("document_chunks");
-  await col.createIndex({ id: 1 }, { unique: true });
-  await col.createIndex({ document_id: 1 });
-  return col;
-}
-
-export async function getChatSessionsCollection() {
-  const db = await getDb();
-  const col = db.collection<MongoSession>("chat_sessions");
-  await col.createIndex({ id: 1 }, { unique: true });
-  await col.createIndex({ user_id: 1, created_at: -1 });
-  return col;
-}
-
-export async function getMessagesCollection() {
-  const db = await getDb();
-  const col = db.collection<MongoMessage>("messages");
-  await col.createIndex({ id: 1 }, { unique: true });
-  await col.createIndex({ session_id: 1, created_at: 1 });
-  return col;
-}
-
-export async function getCitationsCollection() {
-  const db = await getDb();
-  const col = db.collection<MongoCitation>("citations");
-  await col.createIndex({ id: 1 }, { unique: true });
-  await col.createIndex({ message_id: 1 });
-  return col;
-}
-
 export type MongoUser = {
   id: string;
   email: string;
@@ -103,11 +70,40 @@ export type MongoUser = {
   created_at: Date;
 };
 
-export async function getUsersCollection() {
-  const db = await getDb();
-  const col = db.collection<MongoUser>("users");
-  await col.createIndex({ id: 1 }, { unique: true });
-  await col.createIndex({ email: 1 }, { unique: true });
-  return col;
+// One initialization per collection per process. Concurrent requests share
+// the same work, and a failed connection or index build can be retried.
+function collection<T extends Document>(name: string, index: IndexDescription) {
+  let ready: Promise<Collection<T>> | undefined;
+  async function initialize() {
+    const col = (await getDb()).collection<T>(name);
+    await col.createIndexes([{ key: { id: 1 }, unique: true }, index]);
+    return col;
+  }
+  return () => {
+    ready ??= initialize().catch((error) => {
+      ready = undefined;
+      throw error;
+    });
+    return ready;
+  };
 }
 
+export const getDocumentsCollection = collection<MongoDocument>("documents", {
+  key: { uploaded_by: 1, created_at: -1 },
+});
+export const getDocumentChunksCollection = collection<MongoChunk>("document_chunks", {
+  key: { document_id: 1 },
+});
+export const getChatSessionsCollection = collection<MongoSession>("chat_sessions", {
+  key: { user_id: 1, created_at: -1 },
+});
+export const getMessagesCollection = collection<MongoMessage>("messages", {
+  key: { session_id: 1, created_at: 1 },
+});
+export const getCitationsCollection = collection<MongoCitation>("citations", {
+  key: { message_id: 1 },
+});
+export const getUsersCollection = collection<MongoUser>("users", {
+  key: { email: 1 },
+  unique: true,
+});

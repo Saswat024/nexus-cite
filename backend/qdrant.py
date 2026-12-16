@@ -4,15 +4,13 @@ Qdrant Cloud client: hybrid search (dense + lexical sparse with RRF fusion) and 
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any, Optional
 from pydantic import BaseModel
 import httpx
 
-try:
-    from embeddings import DENSE_DIM, sparse_vector
-except ImportError:
-    from .embeddings import DENSE_DIM, sparse_vector
+from .embeddings import DENSE_DIM, sparse_vector
 
 COLLECTION = "rag_chunks"
 
@@ -86,147 +84,122 @@ def qdrant_request(path: str, method: str = "GET", json_body: Any = None) -> dic
         return res.json() if res.text else {}
 
 
+_setup_lock = asyncio.Lock()
+
+
+def _collection_exists(response: dict) -> bool:
+    return any(c["name"] == COLLECTION for c in response["result"]["collections"])
+
+
+def _check_schema(info: dict) -> None:
+    # Migration is an explicit operator action. Never drop an index on a read.
+    params = info["result"]["config"]["params"]
+    size = params.get("vectors", {}).get("dense", {}).get("size")
+    if size != DENSE_DIM or "lexical" not in (params.get("sparse_vectors") or {}):
+        raise RuntimeError(
+            f"Incompatible collection {COLLECTION}: expected dense size {DENSE_DIM} "
+            "and lexical sparse vectors. Migrate the index before continuing."
+        )
+
+
+def _collection_setup():
+    path = f"/collections/{COLLECTION}"
+    yield path, {
+        "vectors": {"dense": {"size": DENSE_DIM, "distance": "Cosine"}},
+        "sparse_vectors": {"lexical": {"modifier": "idf"}},
+    }
+    for field in ("document_id", "user_id"):
+        yield f"{path}/index", {"field_name": field, "field_schema": "keyword"}
+
+
 async def ensure_collection_async() -> None:
-    """Create the hybrid (dense + sparse) collection on first use (Async)."""
     global _ensured
     if _ensured:
         return
-
-    existing = await qdrant_request_async("/collections", method="GET")
-    collections = [c.get("name") for c in existing.get("result", {}).get("collections", [])]
-
-    if COLLECTION in collections:
-        try:
-            info = await qdrant_request_async(f"/collections/{COLLECTION}", method="GET")
-            dense_size = (
-                info.get("result", {})
-                .get("config", {})
-                .get("params", {})
-                .get("vectors", {})
-                .get("dense", {})
-                .get("size")
-            )
-            if dense_size != DENSE_DIM:
-                await qdrant_request_async(f"/collections/{COLLECTION}", method="DELETE")
-                collections.remove(COLLECTION)
-        except Exception:
-            pass
-
-    if COLLECTION not in collections:
-        await qdrant_request_async(
-            f"/collections/{COLLECTION}",
-            method="PUT",
-            json_body={
-                "vectors": {"dense": {"size": DENSE_DIM, "distance": "Cosine"}},
-                "sparse_vectors": {"lexical": {"modifier": "idf"}},
-            },
-        )
-        for field in ["document_id", "user_id"]:
-            await qdrant_request_async(
-                f"/collections/{COLLECTION}/index",
-                method="PUT",
-                json_body={"field_name": field, "field_schema": "keyword"},
-            )
-
-    _ensured = True
+    async with _setup_lock:
+        if _ensured:
+            return
+        if _collection_exists(await qdrant_request_async("/collections")):
+            _check_schema(await qdrant_request_async(f"/collections/{COLLECTION}"))
+        else:
+            for path, body in _collection_setup():
+                await qdrant_request_async(path, method="PUT", json_body=body)
+        _ensured = True
 
 
 def ensure_collection() -> None:
-    """Create the hybrid (dense + sparse) collection on first use (Sync)."""
     global _ensured
     if _ensured:
         return
-
-    existing = qdrant_request("/collections", method="GET")
-    collections = [c.get("name") for c in existing.get("result", {}).get("collections", [])]
-
-    if COLLECTION in collections:
-        try:
-            info = qdrant_request(f"/collections/{COLLECTION}", method="GET")
-            dense_size = (
-                info.get("result", {})
-                .get("config", {})
-                .get("params", {})
-                .get("vectors", {})
-                .get("dense", {})
-                .get("size")
-            )
-            if dense_size != DENSE_DIM:
-                qdrant_request(f"/collections/{COLLECTION}", method="DELETE")
-                collections.remove(COLLECTION)
-        except Exception:
-            pass
-
-    if COLLECTION not in collections:
-        qdrant_request(
-            f"/collections/{COLLECTION}",
-            method="PUT",
-            json_body={
-                "vectors": {"dense": {"size": DENSE_DIM, "distance": "Cosine"}},
-                "sparse_vectors": {"lexical": {"modifier": "idf"}},
-            },
-        )
-        for field in ["document_id", "user_id"]:
-            qdrant_request(
-                f"/collections/{COLLECTION}/index",
-                method="PUT",
-                json_body={"field_name": field, "field_schema": "keyword"},
-            )
-
+    if _collection_exists(qdrant_request("/collections")):
+        _check_schema(qdrant_request(f"/collections/{COLLECTION}"))
+    else:
+        for path, body in _collection_setup():
+            qdrant_request(path, method="PUT", json_body=body)
     _ensured = True
 
 
-async def upsert_chunks_async(points: list[UpsertPoint] | list[dict]) -> None:
-    """Upsert chunk points with dense and lexical sparse vectors (Async)."""
-    await ensure_collection_async()
+def _point_batches(points: list[UpsertPoint] | list[dict]):
     normalized = [p if isinstance(p, UpsertPoint) else UpsertPoint(**p) for p in points]
-    batch_size = 64
+    for start in range(0, len(normalized), 64):
+        yield {"points": [
+            {
+                "id": point.id,
+                "vector": {"dense": point.dense, "lexical": sparse_vector(point.text)},
+                "payload": point.payload.model_dump(),
+            }
+            for point in normalized[start:start + 64]
+        ]}
 
-    for i in range(0, len(normalized), batch_size):
-        batch = normalized[i : i + batch_size]
+
+async def upsert_chunks_async(points: list[UpsertPoint] | list[dict]) -> None:
+    await ensure_collection_async()
+    for body in _point_batches(points):
         await qdrant_request_async(
-            f"/collections/{COLLECTION}/points?wait=true",
-            method="PUT",
-            json_body={
-                "points": [
-                    {
-                        "id": p.id,
-                        "vector": {
-                            "dense": p.dense,
-                            "lexical": sparse_vector(p.text),
-                        },
-                        "payload": p.payload.model_dump(),
-                    }
-                    for p in batch
-                ]
-            },
+            f"/collections/{COLLECTION}/points?wait=true", method="PUT", json_body=body
         )
 
 
 def upsert_chunks(points: list[UpsertPoint] | list[dict]) -> None:
-    """Upsert chunk points with dense and lexical sparse vectors (Sync)."""
     ensure_collection()
-    normalized = [p if isinstance(p, UpsertPoint) else UpsertPoint(**p) for p in points]
-    batch_size = 64
+    for body in _point_batches(points):
+        qdrant_request(f"/collections/{COLLECTION}/points?wait=true", method="PUT", json_body=body)
 
-    for i in range(0, len(normalized), batch_size):
-        batch = normalized[i : i + batch_size]
-        qdrant_request(
-            f"/collections/{COLLECTION}/points?wait=true",
-            method="PUT",
-            json_body={
-                "points": [
-                    {
-                        "id": p.id,
-                        "vector": {
-                            "dense": p.dense,
-                            "lexical": sparse_vector(p.text),
-                        },
-                        "payload": p.payload.model_dump(),
-                    }
-                    for p in batch
-                ]
-            },
+
+async def replace_document_points(
+    document_id: str, user_id: str, points: list[UpsertPoint]
+) -> None:
+    """Retire only the previous IDs after all newly generated UUIDs are indexed."""
+    if not points or any(
+        p.payload.document_id != document_id or p.payload.user_id != user_id for p in points
+    ):
+        raise ValueError("Expected replacement points for one document and owner")
+
+    await ensure_collection_async()
+    path = f"/collections/{COLLECTION}/points"
+    query = {
+        "filter": {"must": [
+            {"key": "document_id", "match": {"value": document_id}},
+            {"key": "user_id", "match": {"value": user_id}},
+        ]},
+        "limit": 256,
+        "with_payload": False,
+        "with_vector": False,
+    }
+    old_ids = set()
+    while True:
+        page = await qdrant_request_async(f"{path}/scroll", method="POST", json_body=dict(query))
+        result = page["result"]
+        old_ids.update(point["id"] for point in result["points"])
+        if result.get("next_page_offset") is None:
+            break
+        query["offset"] = result["next_page_offset"]
+
+    await upsert_chunks_async(points)
+    old_ids.difference_update(p.id for p in points)
+    if old_ids:
+        await qdrant_request_async(
+            f"{path}/delete?wait=true", method="POST", json_body={"points": list(old_ids)}
         )
 
 
@@ -286,21 +259,13 @@ def delete_by_user(user_id: str) -> None:
     )
 
 
-async def hybrid_search_async(
-    dense_vector: list[float],
-    query_text: str,
-    user_id: str,
-    document_ids: Optional[list[str]] = None,
-    limit: int = 20,
-) -> list[HybridHit]:
-    """Native Qdrant hybrid query: dense + sparse prefetch fused with RRF (Async)."""
-    await ensure_collection_async()
+def _search_body(dense_vector, query_text, user_id, document_ids, limit):
     must: list[dict[str, Any]] = [{"key": "user_id", "match": {"value": user_id}}]
     if document_ids:
         must.append({"key": "document_id", "match": {"any": document_ids}})
     filt = {"must": must}
 
-    body = {
+    return {
         "prefetch": [
             {"query": dense_vector, "using": "dense", "filter": filt, "limit": limit * 2},
             {"query": sparse_vector(query_text), "using": "lexical", "filter": filt, "limit": limit * 2},
@@ -310,7 +275,8 @@ async def hybrid_search_async(
         "with_payload": True,
     }
 
-    res = await qdrant_request_async(f"/collections/{COLLECTION}/points/query", method="POST", json_body=body)
+
+def _search_hits(res: dict) -> list[HybridHit]:
     raw_points = res.get("result", {}).get("points", [])
     return [
         HybridHit(
@@ -320,6 +286,20 @@ async def hybrid_search_async(
         )
         for p in raw_points
     ]
+
+
+async def hybrid_search_async(
+    dense_vector: list[float],
+    query_text: str,
+    user_id: str,
+    document_ids: Optional[list[str]] = None,
+    limit: int = 20,
+) -> list[HybridHit]:
+    await ensure_collection_async()
+    body = _search_body(dense_vector, query_text, user_id, document_ids, limit)
+    return _search_hits(await qdrant_request_async(
+        f"/collections/{COLLECTION}/points/query", method="POST", json_body=body
+    ))
 
 
 def hybrid_search(
@@ -329,30 +309,8 @@ def hybrid_search(
     document_ids: Optional[list[str]] = None,
     limit: int = 20,
 ) -> list[HybridHit]:
-    """Native Qdrant hybrid query: dense + sparse prefetch fused with RRF (Sync)."""
     ensure_collection()
-    must: list[dict[str, Any]] = [{"key": "user_id", "match": {"value": user_id}}]
-    if document_ids:
-        must.append({"key": "document_id", "match": {"any": document_ids}})
-    filt = {"must": must}
-
-    body = {
-        "prefetch": [
-            {"query": dense_vector, "using": "dense", "filter": filt, "limit": limit * 2},
-            {"query": sparse_vector(query_text), "using": "lexical", "filter": filt, "limit": limit * 2},
-        ],
-        "query": {"fusion": "rrf"},
-        "limit": limit,
-        "with_payload": True,
-    }
-
-    res = qdrant_request(f"/collections/{COLLECTION}/points/query", method="POST", json_body=body)
-    raw_points = res.get("result", {}).get("points", [])
-    return [
-        HybridHit(
-            id=p["id"],
-            score=float(p.get("score", 0.0)),
-            payload=QdrantPayload(**p.get("payload", {})),
-        )
-        for p in raw_points
-    ]
+    body = _search_body(dense_vector, query_text, user_id, document_ids, limit)
+    return _search_hits(qdrant_request(
+        f"/collections/{COLLECTION}/points/query", method="POST", json_body=body
+    ))

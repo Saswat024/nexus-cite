@@ -1,11 +1,11 @@
 import crypto from "node:crypto";
-import { getUsersCollection, MongoUser } from "./db";
+import { getUsersCollection, type MongoUser } from "./db.ts";
 
-const JWT_SECRET =
-  process.env["JWT_SECRET"] ||
-  process.env["AUTH_SECRET"] ||
-  process.env["SUPABASE_PUBLISHABLE_KEY"] ||
-  "atlas-rag-secret-token-key-2026-auth";
+function signingSecret() {
+  const secret = process.env["JWT_SECRET"] || process.env["AUTH_SECRET"];
+  if (!secret) throw new Error("JWT_SECRET is required");
+  return secret;
+}
 
 /**
  * Hash password with a unique salt using PBKDF2 (SHA-512)
@@ -40,7 +40,7 @@ export function signToken(payload: { sub: string; email: string; [key: string]: 
   };
   const body = Buffer.from(JSON.stringify(fullPayload)).toString("base64url");
   const signature = crypto
-    .createHmac("sha256", JWT_SECRET)
+    .createHmac("sha256", signingSecret())
     .update(`${header}.${body}`)
     .digest("base64url");
   return `${header}.${body}.${signature}`;
@@ -49,7 +49,9 @@ export function signToken(payload: { sub: string; email: string; [key: string]: 
 /**
  * Verify and decode standard HS256 JWT
  */
-export function verifyToken(token: string): { sub: string; email: string; [key: string]: unknown } | null {
+export function verifyToken(
+  token: string,
+): { sub: string; email: string; [key: string]: unknown } | null {
   if (!token) return null;
   const parts = token.split(".");
   if (parts.length !== 3) return null;
@@ -57,7 +59,7 @@ export function verifyToken(token: string): { sub: string; email: string; [key: 
   if (!header || !body || !sig) return null;
 
   const expectedSig = crypto
-    .createHmac("sha256", JWT_SECRET)
+    .createHmac("sha256", signingSecret())
     .update(`${header}.${body}`)
     .digest("base64url");
 
@@ -71,7 +73,7 @@ export function verifyToken(token: string): { sub: string; email: string; [key: 
     if (payload.exp && Math.floor(Date.now() / 1000) > payload.exp) {
       return null; // Expired
     }
-    return payload;
+    return typeof payload.sub === "string" && payload.sub ? payload : null;
   } catch {
     return null;
   }
@@ -80,7 +82,10 @@ export function verifyToken(token: string): { sub: string; email: string; [key: 
 /**
  * Register user immediately into MongoDB without email confirmation.
  */
-export async function registerUser(email: string, password: string): Promise<{
+export async function registerUser(
+  email: string,
+  password: string,
+): Promise<{
   user: { id: string; email: string };
   token: string;
 }> {
@@ -117,9 +122,8 @@ export async function registerUser(email: string, password: string): Promise<{
     created_at: new Date(),
   };
 
-  await usersCol.insertOne(newUser);
-
   const token = signToken({ sub: userId, email: normalizedEmail });
+  await usersCol.insertOne(newUser);
   return {
     user: { id: userId, email: normalizedEmail },
     token,
@@ -129,7 +133,10 @@ export async function registerUser(email: string, password: string): Promise<{
 /**
  * Log in existing user from MongoDB.
  */
-export async function loginUser(email: string, password: string): Promise<{
+export async function loginUser(
+  email: string,
+  password: string,
+): Promise<{
   user: { id: string; email: string };
   token: string;
 }> {
@@ -138,7 +145,9 @@ export async function loginUser(email: string, password: string): Promise<{
   const user = await usersCol.findOne({ email: normalizedEmail });
 
   if (!user) {
-    throw new Error("Invalid login credentials — or this account doesn't exist yet. Create one first.");
+    throw new Error(
+      "Invalid login credentials — or this account doesn't exist yet. Create one first.",
+    );
   }
 
   const matches = verifyPassword(password, user.salt, user.password_hash);

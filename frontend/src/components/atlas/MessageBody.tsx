@@ -1,3 +1,4 @@
+import { parseCitations } from "@/lib/citations";
 import type { CitationMeta } from "@/lib/atlas-types";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -12,20 +13,7 @@ export function MessageBody({
   citations: CitationMeta[];
   onCitationClick: (citation: CitationMeta) => void;
 }) {
-  // 1. Normalise full-width brackets 【n】 or ［n］ to standard [n].
-  let normalised = content.replace(/[【［]\s*(\d+)(?:†[^\】］]*)?\s*[】］]/g, "[$1]");
-
-  // 2. Normalise comma-separated citations e.g. [1, 2] -> [1][2]
-  normalised = normalised.replace(/\[([0-9,\s]+)\]/g, (match, inner) => {
-    const parts = inner.split(",").map((s: string) => s.trim()).filter(Boolean);
-    if (parts.length > 1 && parts.every((p: string) => /^\d+$/.test(p))) {
-      return parts.map((p: string) => `[${p}]`).join("");
-    }
-    return match;
-  });
-
-  // 3. Convert standalone [n] into markdown links [n](#citation-n) so ReactMarkdown preserves and styles them
-  const formatted = normalised.replace(/\[(\d+)\](?!\()/g, (_m, g1) => `[${g1}](#citation-${g1})`);
+  const { markdown: formatted } = parseCitations(content);
 
   return (
     <div className="text-xs sm:text-sm leading-relaxed text-foreground/90 space-y-2 min-w-0 max-w-full overflow-hidden break-words">
@@ -36,19 +24,13 @@ export function MessageBody({
             if (href?.startsWith("#citation-")) {
               const idx = Number(href.replace("#citation-", ""));
               const citation = citations.find((c) => c.index === idx);
+              if (!citation) return <span title="Source unavailable">[{idx}]</span>;
               return (
                 <button
                   type="button"
                   className="citation-chip hover:citation-chip-active align-middle my-0.5 cursor-pointer"
-                  title={
-                    citation
-                      ? `${citation.document_title}${citation.page_number ? ` · page ${citation.page_number}` : ""}`
-                      : `Source [${idx}]`
-                  }
-                  onClick={(e) => {
-                    e.preventDefault();
-                    if (citation) onCitationClick(citation);
-                  }}
+                  title={`${citation.document_title}${citation.page_number ? ` · page ${citation.page_number}` : ""}`}
+                  onClick={() => onCitationClick(citation)}
                 >
                   {idx}
                 </button>
@@ -68,9 +50,7 @@ export function MessageBody({
           },
           table: ({ children }) => (
             <div className="my-3 w-full max-w-full overflow-x-auto rounded-lg border border-border/80 bg-surface/50 shadow-sm scrollbar-thin">
-              <table className="min-w-full text-left text-xs border-collapse">
-                {children}
-              </table>
+              <table className="min-w-full text-left text-xs border-collapse">{children}</table>
             </div>
           ),
           thead: ({ children }) => (
@@ -84,9 +64,7 @@ export function MessageBody({
             </tbody>
           ),
           tr: ({ children }) => (
-            <tr className="transition-colors hover:bg-surface/80">
-              {children}
-            </tr>
+            <tr className="transition-colors hover:bg-surface/80">{children}</tr>
           ),
           th: ({ children }) => (
             <th className="px-2.5 sm:px-3.5 py-2 font-semibold text-foreground whitespace-nowrap text-[11px] sm:text-xs">
@@ -129,14 +107,10 @@ export function MessageBody({
             </ol>
           ),
           li: ({ children }) => (
-            <li className="leading-relaxed break-words [overflow-wrap:anywhere]">
-              {children}
-            </li>
+            <li className="leading-relaxed break-words [overflow-wrap:anywhere]">{children}</li>
           ),
           strong: ({ children }) => (
-            <strong className="font-semibold text-foreground">
-              {children}
-            </strong>
+            <strong className="font-semibold text-foreground">{children}</strong>
           ),
           code: ({ className, children, ...props }) => {
             const isInline = !className;
@@ -170,4 +144,3 @@ export function MessageBody({
     </div>
   );
 }
-

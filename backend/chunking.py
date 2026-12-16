@@ -8,6 +8,8 @@ import re
 from typing import Any, Optional
 from pydantic import BaseModel, Field
 
+from .parse import Block
+
 TARGET_CHARS = 1400
 MIN_CHARS = 250
 
@@ -26,10 +28,6 @@ INJECTION_PATTERNS = [
 SENTENCE_SPLIT_REGEX = re.compile(r"[^.!?]+[.!?]*\s*")
 
 
-try:
-    from parse import Block
-except ImportError:
-    from .parse import Block
 
 class Chunk(BaseModel):
     content: str

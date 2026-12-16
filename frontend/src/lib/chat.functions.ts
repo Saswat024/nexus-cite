@@ -1,20 +1,21 @@
 import { createServerFn } from "@tanstack/react-start";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireAuth } from "@/integrations/auth/auth-middleware";
 import {
   getUserSessions,
+  getFirstQuestion,
   createChatSession,
   getSessionMessagesWithCitations,
   deleteChatSession,
   updateSessionTitle,
   getSessionById,
-} from "@/integrations/mongodb/operations";
+} from "@/integrations/mongodb/chat";
 import { generateTitleInPython } from "@/lib/rag/client";
 
 /**
  * Fetch all chat sessions for the authenticated user from MongoDB.
  */
 export const getSessions = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }) => {
     const { userId } = context;
     const sessions = await getUserSessions(userId);
@@ -29,7 +30,7 @@ export const getSessions = createServerFn({ method: "GET" })
  * Create a new chat session in MongoDB.
  */
 export const createSession = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .validator((input?: { title?: string }) => input || {})
   .handler(async ({ data, context }) => {
     const { userId } = context;
@@ -45,9 +46,10 @@ export const createSession = createServerFn({ method: "POST" })
  * Delete a chat session and all its messages/citations in MongoDB.
  */
 export const deleteSession = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .validator((input: { sessionId: string }) => {
-    if (!input?.sessionId) throw new Error("sessionId is required");
+    if (typeof input?.sessionId !== "string" || !input.sessionId)
+      throw new Error("sessionId is required");
     return input;
   })
   .handler(async ({ data, context }) => {
@@ -60,9 +62,10 @@ export const deleteSession = createServerFn({ method: "POST" })
  * Rename/update a chat session title in MongoDB.
  */
 export const updateSessionTitleFn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .validator((input: { sessionId: string; title: string }) => {
-    if (!input?.sessionId) throw new Error("sessionId is required");
+    if (typeof input?.sessionId !== "string" || !input.sessionId)
+      throw new Error("sessionId is required");
     if (!input?.title?.trim()) throw new Error("title cannot be empty");
     return input;
   })
@@ -76,9 +79,10 @@ export const updateSessionTitleFn = createServerFn({ method: "POST" })
  * Generate an AI title for a chat session based on its messages or query.
  */
 export const generateSessionTitleFn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .validator((input: { sessionId: string; query?: string }) => {
-    if (!input?.sessionId) throw new Error("sessionId is required");
+    if (typeof input?.sessionId !== "string" || !input.sessionId)
+      throw new Error("sessionId is required");
     return input;
   })
   .handler(async ({ data, context }) => {
@@ -88,11 +92,7 @@ export const generateSessionTitleFn = createServerFn({ method: "POST" })
 
     let prompt = data.query?.trim();
     if (!prompt) {
-      const messages = await getSessionMessagesWithCitations(data.sessionId);
-      const firstUserMsg = messages.find((m) => m.role === "user");
-      if (firstUserMsg?.content) {
-        prompt = firstUserMsg.content;
-      }
+      prompt = await getFirstQuestion(data.sessionId);
     }
 
     if (!prompt) {
@@ -108,12 +108,12 @@ export const generateSessionTitleFn = createServerFn({ method: "POST" })
  * Get messages and joined citations for a session from MongoDB.
  */
 export const getSessionMessages = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .validator((input: { sessionId: string }) => {
-    if (!input?.sessionId) throw new Error("sessionId is required");
+    if (typeof input?.sessionId !== "string" || !input.sessionId)
+      throw new Error("sessionId is required");
     return input;
   })
-  .handler(async ({ data }) => {
-    return await getSessionMessagesWithCitations(data.sessionId);
+  .handler(async ({ data, context }) => {
+    return await getSessionMessagesWithCitations(data.sessionId, context.userId);
   });
-

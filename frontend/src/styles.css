@@ -1,6 +1,7 @@
 @import "tailwindcss" source(none);
 @source "../src";
 @import "tw-animate-css";
+@import "./motion.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -61,6 +62,8 @@
 }
 
 :root {
+  --shimmer-base: var(--muted-foreground);
+  --shimmer-highlight: var(--foreground);
   --radius: 0.5rem;
 
   /* ========================================================
@@ -202,7 +205,7 @@
   background-color: oklch(0.78 0.13 187 / 14%);
   border: 1px solid oklch(0.78 0.13 187 / 30%);
   cursor: pointer;
-  transition: all 120ms ease;
+  transition: color var(--duration-quick), background-color var(--duration-quick);
   vertical-align: baseline;
 }
 

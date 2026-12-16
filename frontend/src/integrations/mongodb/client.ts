@@ -5,7 +5,6 @@
 
 import { MongoClient, Db, GridFSBucket, ObjectId } from "mongodb";
 
-let client: MongoClient | null = null;
 let clientPromise: Promise<MongoClient> | null = null;
 
 const DEFAULT_DB_NAME = "nexus_cite";
@@ -14,7 +13,7 @@ export function getMongoUri(): string {
   const uri = process.env["MONGODB_URI"];
   if (!uri) {
     throw new Error(
-      "Missing MONGODB_URI in environment variables. Please provide your MongoDB Atlas connection string in .env (e.g. MONGODB_URI=mongodb+srv://...)"
+      "Missing MONGODB_URI in environment variables. Please provide your MongoDB Atlas connection string in .env (e.g. MONGODB_URI=mongodb+srv://...)",
     );
   }
   return uri;
@@ -24,8 +23,10 @@ export async function getMongoClient(): Promise<MongoClient> {
   const uri = getMongoUri();
 
   if (!clientPromise) {
-    client = new MongoClient(uri);
-    clientPromise = client.connect();
+    clientPromise = new MongoClient(uri).connect().catch((error) => {
+      clientPromise = null;
+      throw error;
+    });
   }
   return clientPromise;
 }
@@ -48,7 +49,7 @@ export async function getGridFSBucket(): Promise<GridFSBucket> {
 export async function uploadFileToGridFS(
   filename: string,
   buffer: Buffer | Uint8Array,
-  metadata?: Record<string, unknown>
+  metadata?: Record<string, unknown>,
 ): Promise<{ fileId: string; filename: string }> {
   const bucket = await getGridFSBucket();
   const rawBuffer = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);

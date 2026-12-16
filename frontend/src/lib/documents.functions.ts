@@ -1,14 +1,14 @@
 import { createServerFn } from "@tanstack/react-start";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireAuth } from "@/integrations/auth/auth-middleware";
 import {
   createDocumentWithFile,
+  requireDocument,
   getUserDocuments,
   updateDocumentStatus,
   deleteDocumentAndFile,
   deleteAllDocumentsForUser,
   getDocumentFileBuffer,
   replaceDocumentChunks,
-  MongoDocument,
 } from "@/integrations/mongodb/operations";
 import {
   ingestDocumentInPython,
@@ -20,19 +20,13 @@ import {
  * Upload a document file to MongoDB GridFS and ingest it through the Python RAG engine.
  */
 export const uploadAndIngestDocument = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .validator(
-    (input: {
-      filename: string;
-      fileBase64: string;
-      title?: string;
-    }) => {
-      if (!input?.filename || !input?.fileBase64) {
-        throw new Error("filename and fileBase64 are required");
-      }
-      return input;
+  .middleware([requireAuth])
+  .validator((input: { filename: string; fileBase64: string; title?: string }) => {
+    if (!input?.filename || !input?.fileBase64) {
+      throw new Error("filename and fileBase64 are required");
     }
-  )
+    return input;
+  })
   .handler(async ({ data, context }) => {
     const { userId } = context;
     const fileBytes = Buffer.from(data.fileBase64, "base64");
@@ -46,66 +40,66 @@ export const uploadAndIngestDocument = createServerFn({ method: "POST" })
       userId,
     });
 
-    try {
-      // 2. Execute parse, chunk, embed, and Qdrant upsert pipeline in Python
-      const pythonRes = await ingestDocumentInPython({
-        documentId: doc.id,
-        userId,
-        filename: data.filename,
-        fileBytes,
-      });
-
-      if (!pythonRes.chunks.length) {
-        await updateDocumentStatus(doc.id, {
-          status: "failed",
-          error_message: "No readable text found in document",
-        });
-        throw new Error("No readable text found in document");
-      }
-
-      // 3. Persist chunk records into MongoDB
-      await replaceDocumentChunks(
-        doc.id,
-        pythonRes.chunks.map((c) => ({
-          id: c.id,
-          content: c.content,
-          page_number: c.page_number,
-          section_heading: c.section_heading,
-          chunk_index: c.chunk_index,
-          flagged_injection: c.flagged_injection,
-          qdrant_point_id: c.id,
-        }))
-      );
-
-      // 4. Update document status in MongoDB
-      await updateDocumentStatus(doc.id, {
-        status: "ready",
-        page_count: pythonRes.page_count,
-        chunk_count: pythonRes.chunk_count,
-        error_message: null,
-      });
-
-      return {
-        ok: true,
-        documentId: doc.id,
-        chunks: pythonRes.chunk_count,
-        pages: pythonRes.page_count,
-      };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Ingestion failed";
-      await updateDocumentStatus(doc.id, {
-        status: "failed",
-        error_message: message.slice(0, 500),
-      });
-      throw new Error(message);
-    }
+    const result = await indexDocument(doc.id, userId, data.filename, fileBytes);
+    return { ...result, documentId: doc.id };
   });
+
+async function indexDocument(
+  documentId: string,
+  userId: string,
+  filename: string,
+  fileBytes: Uint8Array,
+) {
+  try {
+    // 2. Execute parse, chunk, embed, and Qdrant upsert pipeline in Python
+    const pythonRes = await ingestDocumentInPython({
+      documentId,
+      userId,
+      filename,
+      fileBytes,
+    });
+
+    if (!pythonRes.chunks.length) {
+      throw new Error("No readable text found in document");
+    }
+
+    // 3. Persist chunk records into MongoDB
+    await replaceDocumentChunks(
+      documentId,
+      pythonRes.chunks.map((c) => ({
+        ...c,
+        qdrant_point_id: c.id,
+      })),
+    );
+
+    // 4. Update document status in MongoDB
+    await updateDocumentStatus(documentId, {
+      status: "ready",
+      page_count: pythonRes.page_count,
+      chunk_count: pythonRes.chunk_count,
+      error_message: null,
+    });
+
+    return {
+      ok: true,
+      chunks: pythonRes.chunk_count,
+      pages: pythonRes.page_count,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Ingestion failed";
+    await updateDocumentStatus(documentId, {
+      status: "failed",
+      error_message: message.slice(0, 500),
+    });
+    throw new Error(message);
+  }
+}
 
 /**
  * Re-run ingestion on an existing document in MongoDB GridFS.
  */
 export const ingestDocument = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .validator((input: { documentId: string }) => {
     if (!input?.documentId) throw new Error("documentId is required");
     return input;
@@ -113,51 +107,16 @@ export const ingestDocument = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const { userId } = context;
 
-    try {
-      const { buffer, filename } = await getDocumentFileBuffer(data.documentId);
-      const pythonRes = await ingestDocumentInPython({
-        documentId: data.documentId,
-        userId,
-        filename,
-        fileBytes: buffer,
-      });
-
-      await replaceDocumentChunks(
-        data.documentId,
-        pythonRes.chunks.map((c) => ({
-          id: c.id,
-          content: c.content,
-          page_number: c.page_number,
-          section_heading: c.section_heading,
-          chunk_index: c.chunk_index,
-          flagged_injection: c.flagged_injection,
-          qdrant_point_id: c.id,
-        }))
-      );
-
-      await updateDocumentStatus(data.documentId, {
-        status: "ready",
-        page_count: pythonRes.page_count,
-        chunk_count: pythonRes.chunk_count,
-        error_message: null,
-      });
-
-      return { ok: true, chunks: pythonRes.chunk_count, pages: pythonRes.page_count };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Ingestion failed";
-      await updateDocumentStatus(data.documentId, {
-        status: "failed",
-        error_message: message.slice(0, 500),
-      });
-      throw new Error(message);
-    }
+    const doc = await requireDocument(data.documentId, userId);
+    const { buffer, filename } = await getDocumentFileBuffer(doc);
+    return indexDocument(doc.id, userId, filename, buffer);
   });
 
 /**
  * List all documents for the authenticated user from MongoDB.
  */
 export const getDocuments = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }) => {
     const { userId } = context;
     const docs = await getUserDocuments(userId);
@@ -176,13 +135,14 @@ export const getDocuments = createServerFn({ method: "GET" })
  * Removes a document, its GridFS chunks, MongoDB metadata, and Qdrant vectors.
  */
 export const deleteDocument = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .validator((input: { documentId: string }) => input)
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const doc = await requireDocument(data.documentId, context.userId);
     // 1. Delete vectors from Qdrant
-    await deleteDocumentInPython(data.documentId);
+    await deleteDocumentInPython(doc.id);
     // 2. Delete file from GridFS and metadata from MongoDB
-    await deleteDocumentAndFile(data.documentId);
+    await deleteDocumentAndFile(doc);
     return { ok: true };
   });
 
@@ -190,7 +150,7 @@ export const deleteDocument = createServerFn({ method: "POST" })
  * Removes all documents, their GridFS files, MongoDB chunks, and Qdrant vectors for the authenticated user.
  */
 export const deleteAllDocuments = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }) => {
     const { userId } = context;
     const docs = await getUserDocuments(userId);

@@ -53,11 +53,10 @@ def parse_pdf(pdf_bytes: bytes) -> ParseResult:
     pages_text: list[str] = []
 
     try:
-        import fitz  # PyMuPDF
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-        for page in doc:
-            pages_text.append(page.get_text("text") or "")
-        doc.close()
+        import pymupdf
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            for page in doc:
+                pages_text.append(page.get_text("text") or "")
     except ImportError:
         try:
             import pypdf

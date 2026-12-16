@@ -1,43 +1,14 @@
 import { createServerFn } from "@tanstack/react-start";
-import { registerUser, loginUser, verifyToken, getUserById } from "@/integrations/mongodb/auth.server";
+import { verifyToken, getUserById } from "@/integrations/mongodb/auth.server";
+import { credentials, createSession } from "@/integrations/auth/credentials.server";
 
 export const signUpFn = createServerFn({ method: "POST" })
-  .validator((input: { email: string; password: string }) => {
-    if (!input?.email || !input?.password) {
-      throw new Error("Email and password are required.");
-    }
-    return input;
-  })
-  .handler(async ({ data }) => {
-    const { user, token } = await registerUser(data.email, data.password);
-    return {
-      user,
-      session: {
-        access_token: token,
-        token_type: "bearer",
-        user,
-      },
-    };
-  });
+  .validator((data: { email: string; password: string }) => credentials.parse(data))
+  .handler(async ({ data }) => createSession("signup", data));
 
 export const signInFn = createServerFn({ method: "POST" })
-  .validator((input: { email: string; password: string }) => {
-    if (!input?.email || !input?.password) {
-      throw new Error("Email and password are required.");
-    }
-    return input;
-  })
-  .handler(async ({ data }) => {
-    const { user, token } = await loginUser(data.email, data.password);
-    return {
-      user,
-      session: {
-        access_token: token,
-        token_type: "bearer",
-        user,
-      },
-    };
-  });
+  .validator((data: { email: string; password: string }) => credentials.parse(data))
+  .handler(async ({ data }) => createSession("signin", data));
 
 export const verifySessionFn = createServerFn({ method: "POST" })
   .validator((input: { token: string }) => input)
